@@ -27,8 +27,17 @@ h1{font-size:22px;margin:0 0 12px}
 #ys span{position:absolute;right:0;transform:translateY(-50%)}
 #xs{display:flex;justify-content:space-between;margin-left:44px;font-size:12px;color:var(--mut)}
 #all,#follow{flex:1}
+#night,#drive{flex:1}
+:root.dark{--bg:#0e1a18;--fg:#eef5f0;--mut:#93a89e;--card:#182825;--up:#ffa04d;--down:#4fd6a2;--road:#72aaff}
+#ov{position:absolute;inset:0;pointer-events:none;font-size:11px}
+#ov span{position:absolute;transform:translateX(-50%);white-space:nowrap;background:var(--card);border-radius:4px;padding:0 3px}
+#chart{touch-action:pan-y}
+#hud{position:fixed;inset:0;z-index:2000;background:#000;color:#fff;text-align:center;padding:12vh 16px;font-size:22px}
+#hud[hidden]{display:none}#hud b{display:block;font-size:110px;line-height:1.1}
 </style></head><body>
 <h1>⛰️ Yol Rakımı</h1>
+<p class="row"><button id="night">🌙 Gece</button><button id="drive">🚗 Sürüş ekranı</button></p>
+<div id="hud" hidden></div>
 <div class="row">
  <div class="card a"><small>Rakım (m)</small><div class="big" id="alt">–</div><small id="acc">GPS bekleniyor</small></div>
  <div class="card h"><small>Hız (km/sa)</small><div class="big" id="spd">–</div><small id="max">En yüksek –</small></div>
@@ -37,12 +46,15 @@ h1{font-size:22px;margin:0 0 12px}
 <div class="row"><input id="dest" placeholder="Nereye? (ör. Antalya)"><button id="go">Yolu çiz</button></div>
 <p id="msg" role="status"><small>Önce ölçümü başlatın, sonra varış yerini yazın.</small></p>
 <div class="card"><small>Varışa kalan</small><div id="eta">Rota yok</div><div id="wx"></div></div>
+<div class="card"><small>Sıradaki tırmanış</small><div id="climb">Rota yok</div></div>
 <div class="card"><small>Önümdeki yol, kaç km gösterilsin?</small>
  <div class="row" style="gap:8px;margin:8px 0"><input id="km" type="number" inputmode="numeric" min="1" max="2000" value="50" aria-label="Kaç km"><button id="ok" aria-label="Göster">➜</button></div>
- <div style="display:flex;gap:6px"><div id="ys"></div><svg style="flex:1;min-width:0" id="chart" viewBox="0 0 300 150" preserveAspectRatio="none"></svg></div>
+ <div style="display:flex;gap:6px"><div id="ys"></div><div style="flex:1;min-width:0;position:relative"><svg style="flex:1;min-width:0" id="chart" viewBox="0 0 300 150" preserveAspectRatio="none"></svg><div id="ov"></div></div></div>
  <div id="xs"></div>
  <div id="info"></div>
 </div>
+<div class="card"><small>Yol boyu hava (varış saatinize göre)</small><div id="along">Rota yok</div></div>
+<div class="card"><button id="stops" style="width:100%">⛽ Önümdeki 200 km molaları bul</button><div id="stoplist"></div></div>
 <div class="card"><small>Yolculuk özeti</small><div id="sum">Ölçüm başlayınca dolar.</div></div>
 <div id="map" style="height:260px;border-radius:16px;margin-bottom:12px"></div>
 <p class="row"><button id="all">Tüm rota</button><button id="follow" aria-pressed="false">Beni takip et</button></p>
@@ -136,6 +148,7 @@ async function bridges(rt,r,line){
   for(let i=0;i<ids.length;i+=5000){
    const q=`[out:json][timeout:60];node(id:${ids.slice(i,i+5000)})->.n;(way(bn.n)[highway][bridge][bridge!=no];way(bn.n)[highway][tunnel][tunnel!=no];);out body geom;`;
    for(const w of (await overpass(q)).elements)ways.set(w.id,w)}
+  const nt=[...ways.values()].filter(w=>w.tags?.tunnel).length;
   const cum=[0];for(let i=1;i<line.length;i++)cum[i]=cum[i-1]+dist(line[i-1],line[i]);
   const at=p=>{let b=0,bd=1e12;line.forEach((c,i)=>{const d=dist(c,p);if(d<bd){bd=d;b=i}});return cum[b]};
   const found=[];for(const w of ways.values()){
@@ -145,7 +158,7 @@ async function bridges(rt,r,line){
   const all=[];for(const [a,b] of [...rt.tun,...found].sort((x,y)=>x[0]-y[0])){const v=all[all.length-1];
    if(v&&a<=v[1])v[1]=Math.max(v[1],b);else all.push([a,b])}
   while(busy)await new Promise(f=>setTimeout(f,200));
-  rt.tun=all;rt.ele=[];await load();draw();rt.fix=`Tünel/viyadük düzeltmesi: ${all.length} bölüm`;draw();say('Tünel ve viyadükler hesaba katıldı.')}
+  rt.tun=all;rt.ele=[];await load();draw();rt.fix=`Düzeltilen ${all.length} bölüm (haritada ${nt} tünel, ${ways.size-nt} köprü parçası)`;draw();say('Tünel ve viyadükler hesaba katıldı.')}
  catch(e){if(route===rt){rt.fix=`⚠️ Harita sorgusu başarısız (${e}). Yalnızca ${rt.tun.length} tünel düzeltildi, grafik yanıltıcı olabilir.`;draw();say('Tünel ve viyadük sorgusu başarısız. “Yolu çiz”e tekrar basın.')}}
 }
 async function plan(q,dest){
@@ -178,7 +191,8 @@ let busy=false;
 function wanted(){const k=Math.max(1,Math.ceil(N/250)),end=Math.min(idx+N,route.pts.length-1),a=[idx];
  for(let i=(Math.floor(idx/k)+1)*k;i<end;i+=k)a.push(i);
  if(end>idx)a.push(end);return a}
-const near=()=>Array.from({length:11},(_,i)=>idx+i).filter(i=>i<route.pts.length);
+// ilk 2 km sık, sonraki 60 km her 1 km'de bir
+const near=()=>[...Array.from({length:11},(_,i)=>idx+i),...Array.from({length:300},(_,i)=>(Math.ceil(idx/5)+i)*5)].filter(i=>i<route.pts.length);
 async function load(){
  if(busy)return;busy=true;const r=route;
  try{const want=[...new Set([...near(),...wanted()])].filter(i=>r.ele[i]==null),inside=i=>r.tun.find(t=>i>t[0]&&i<t[1]);
@@ -207,9 +221,61 @@ function draw(){
  const top=e.indexOf(Math.max(...e));
  $('ys').innerHTML=[[15,lo+span],[77.5,lo+span/2],[140,lo]].map(([y,v])=>`<span style="top:${y}px">${Math.round(v)} m</span>`).join('');
  $('xs').innerHTML=[0,1,2,3,4].map(q=>`<span>${Math.round(len*.2*q/4)}${q===4?' km':''}</span>`).join('');
- mark(route.pts[I[top]],Math.round(e[top]));weather(I[top]);let up=0,down=0;
+ mark(route.pts[I[top]],Math.round(e[top]));view={I,e,len,top};weather(I[top]);let up=0,down=0;
  for(let j=1;j<e.length;j++){const d=e[j]-e[j-1];d>0?up+=d:down-=d}
  $('info').innerHTML=`<p><small>Gösterilen ${Math.round(len*.2)} km. ${route.fix||'Tünel ve viyadükler kontrol ediliyor…'}</small></p><p>En yüksek nokta <b>${Math.round(e[top])} m</b>, ${((I[top]-idx)*.2).toFixed(1)} km sonra</p><p><b style="color:var(--up)">↑ ${Math.round(up)} m çıkış</b> &nbsp; <b style="color:var(--down)">↓ ${Math.round(down)} m iniş</b></p>`;
 }
+
+// ek özellikler
+let view=null,seen=null,places=[];
+const esc=t=>String(t).replace(/[&<>"]/g,c=>`&#${c.charCodeAt(0)};`);
+const coords=(a,b,step)=>route.pts.slice(a,b).filter((p,i)=>i%step===0).map(p=>p[1].toFixed(4)+','+p[0].toFixed(4)).join();
+const nearest=(lon,lat)=>{let b=0,bd=1e12;route.pts.forEach((p,i)=>{const d=dist(p,[lon,lat]);if(d<bd){bd=d;b=i}});return b};
+function nextClimb(){const a=[];for(let i=Math.ceil(idx/5)*5;i<route.pts.length&&route.ele[i]!=null&&a.length<300;i+=5)a.push([i,route.ele[i]]);
+ for(let s=0;s<a.length-1;s++){if(a[s+1][1]-a[s][1]<30)continue;
+  let t=s+1,hi=t;while(t+1<a.length){t++;if(a[t][1]>a[hi][1])hi=t;else if(t-hi>=2||a[hi][1]-a[t][1]>30)break}
+  const gain=a[hi][1]-a[s][1],m=(a[hi][0]-a[s][0])*200;
+  if(gain>=80){const ahead=(a[s][0]-idx)*.2;return `<b>${ahead<1?'Şimdi':Math.round(ahead)+' km sonra'}</b>: ${(m/1000).toFixed(0)} km çıkış, +${Math.round(gain)} m, ortalama %${(gain/m*100).toFixed(1)}`}
+  s=hi}
+ return 'Yakında belirgin bir tırmanış görünmüyor.'}
+function labels(){const {I,e,len,top}=view,x=i=>(i-idx)/len*100;let h='',used=[];
+ for(const [a,b] of route.tun){if(b-a<3||b<idx||a>idx+len)continue;
+  h+=`<i style="position:absolute;bottom:0;height:8px;background:var(--mut);left:${Math.max(0,x(a))}%;width:${Math.min(100,x(b))-Math.max(0,x(a))}%"></i>`}
+ const add=(i,t,y)=>{const v=x(i);if(v<0||v>100||used.some(u=>Math.abs(u-v)<18))return;used.push(v);h+=`<span style="left:${Math.min(90,Math.max(10,v))}%;top:${y}px">${esc(t)}</span>`};
+ add(I[top],'▲ '+Math.round(e[top])+' m',0);used=[];
+ for(const c of places)add(c.i,c.name,128);
+ $('ov').innerHTML=h}
+$('chart').onpointerdown=$('chart').onpointermove=ev=>{if(!view)return;const r=$('chart').getBoundingClientRect(),
+ at=idx+(ev.clientX-r.left)/r.width*view.len;let j=0;view.I.forEach((i,k)=>{if(Math.abs(i-at)<Math.abs(view.I[j]-at))j=k});
+ $('info').firstElementChild.innerHTML=`<b>${Math.round((view.I[j]-idx)*.2)} km sonra: ${Math.round(view.e[j])} m</b>`};
+async function getPlaces(rt){try{const d=await overpass(`[out:json][timeout:60];node[place~"^(city|town)$"](around:4000,${coords(0,rt.pts.length,25)});out;`);
+ if(route!==rt)return;places=d.elements.sort((a,b)=>(b.tags.place==='city')-(a.tags.place==='city')).map(n=>({name:n.tags.name,i:nearest(n.lon,n.lat)}));draw()}catch(e){}}
+async function along(rt){$('along').textContent='Alınıyor…';
+ try{const ids=[];for(let i=idx;i<rt.pts.length-1;i+=500)ids.push(i);ids.push(rt.pts.length-1);
+  let d=await get(`https://api.open-meteo.com/v1/forecast?latitude=${ids.map(i=>rt.pts[i][1].toFixed(3))}&longitude=${ids.map(i=>rt.pts[i][0].toFixed(3))}&hourly=temperature_2m,precipitation&forecast_days=3&timeformat=unixtime`);
+  d=[].concat(d);if(route!==rt)return;
+  $('along').innerHTML=d.map((w,k)=>{const when=Date.now()/1000+rt.time*(ids[k]-idx)/(rt.pts.length-1),h=w.hourly;let j=h.time.findIndex(t=>t>when-1800);if(j<0)j=h.time.length-1;
+   const c=h.temperature_2m[j];return `<p>${Math.round((ids[k]-idx)*.2)} km, ${new Date(when*1000).toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'})}: <b>${Math.round(c)}°C</b>${h.precipitation[j]>0?', yağışlı':''}${c<=3?' ⚠️ buzlanma riski':''}</p>`}).join('')}
+ catch(e){$('along').textContent='Hava bilgisi alınamadı.'}}
+$('stops').onclick=async()=>{if(!route)return say('Önce yolu çizin.');$('stoplist').textContent='Aranıyor…';
+ const rt=route,c=coords(idx,idx+1000,5),f=`(around:300,${c});`;
+ try{const d=await overpass(`[out:json][timeout:90];(nwr[amenity~"^(fuel|charging_station)$"]${f}nwr[highway~"^(services|rest_area)$"]${f});out center 150;`);
+  const kind={fuel:'⛽ Benzinlik',charging_station:'🔌 Şarj',services:'🅿️ Dinlenme tesisi',rest_area:'🅿️ Mola yeri'};
+  const list=d.elements.map(n=>{const t=n.tags,pt=n.center||n;return {i:nearest(pt.lon,pt.lat),at:[pt.lat,pt.lon],txt:kind[t.amenity||t.highway]+' '+(t.name||t.brand||'')}}).filter(x=>x.i>=idx).sort((a,b)=>a.i-b.i);
+  if(route!==rt)return;
+  $('stoplist').innerHTML=list.map(x=>`<p><b>${Math.round((x.i-idx)*.2)} km</b> ${esc(x.txt)}</p>`).join('')||'Haritada kayıtlı mola yeri bulunamadı.';
+  $('stoplist').style.cssText='max-height:240px;overflow:auto';
+  if(map)list.forEach(x=>L.circleMarker(x.at,{radius:4,color:'#12805c'}).addTo(map).bindPopup(esc(x.txt)))}
+ catch(e){$('stoplist').textContent=`Mola yerleri alınamadı (${e}). Biraz sonra tekrar deneyin.`}};
+function hud(){if($('hud').hidden!==false)return;
+ $('hud').innerHTML=`Hız (km/sa)<b>${esc($('spd').textContent)}</b>Rakım (m)<b>${esc($('alt').textContent)}</b><p>${route?$('climb').innerHTML:''}</p><small>Kapatmak için dokunun</small>`}
+$('drive').onclick=()=>{$('hud').hidden=false;hud()};
+$('hud').onclick=()=>{$('hud').hidden=true};
+$('night').onclick=()=>document.documentElement.classList.toggle('dark');
+const base=draw;
+draw=function(){if(route!==seen){seen=route;view=null;places=[];$('stoplist').textContent='';
+  if(route){const rt=route;along(rt);setTimeout(()=>getPlaces(rt),8000)}}
+ base();if(route&&view){$('climb').innerHTML=nextClimb();labels()}hud()};
+setInterval(hud,1000);
 </script>
 </body></html>
