@@ -47,6 +47,7 @@ h1{font-size:22px;margin:0 0 12px}
 <p id="msg" role="status"><small>Önce ölçümü başlatın, sonra varış yerini yazın.</small></p>
 <div class="card"><small>Varışa kalan</small><div id="eta">Rota yok</div><div id="wx"></div></div>
 <div class="card"><small>Sıradaki tırmanış</small><div id="climb">Rota yok</div></div>
+<div class="card"><small>🔋 Batarya tahmini (yasal hız sınırlarıyla)</small><label style="display:block;margin-top:8px"><small>Batarya kapasitesi (kWh)</small><br><input id="cap" type="number" inputmode="decimal" value="" style="width:90%"></label><label style="display:block;margin-top:8px"><small>Ortalama tüketim (kWh/100 km)</small><br><input id="use" type="number" inputmode="decimal" value="" style="width:90%"></label><label style="display:block;margin-top:8px"><small>Şu anki şarj (%)</small><br><input id="soc" type="number" inputmode="decimal" value="" style="width:90%"></label><label style="display:block;margin-top:8px"><small>Araç + yük (kg)</small><br><input id="kg" type="number" inputmode="decimal" value="2000" style="width:90%"></label><p><label><input type="checkbox" id="ac" style="flex:none"> Klima açık</label></p><label style="display:block;margin-top:8px"><small>Klima derecesi (°C)</small><br><input id="set" type="number" inputmode="decimal" value="22" style="width:90%"></label><p><button id="calc" style="width:100%">Varışı hesapla</button></p><div id="bat"></div></div>
 <div class="card"><small>Önümdeki yol, kaç km gösterilsin?</small>
  <div class="row" style="gap:8px;margin:8px 0"><input id="km" type="number" inputmode="numeric" min="1" max="2000" value="50" aria-label="Kaç km"><button id="ok" aria-label="Göster">➜</button></div>
  <div style="display:flex;gap:6px"><div id="ys"></div><div style="flex:1;min-width:0;position:relative"><svg style="flex:1;min-width:0" id="chart" viewBox="0 0 300 150" preserveAspectRatio="none"></svg><div id="ov"></div></div></div>
@@ -54,7 +55,7 @@ h1{font-size:22px;margin:0 0 12px}
  <div id="info"></div>
 </div>
 <div class="card"><small>Yol boyu hava (varış saatinize göre)</small><div id="along">Rota yok</div></div>
-<div class="card"><button id="stops" style="width:100%">⛽ Önümdeki 200 km molaları bul</button><div id="stoplist"></div></div>
+<div class="card"><button id="stops" style="width:100%">🔌 Önümdeki 200 km şarj noktaları</button><div id="stoplist"></div></div>
 <div class="card"><small>Yolculuk özeti</small><div id="sum">Ölçüm başlayınca dolar.</div></div>
 <div id="map" style="height:260px;border-radius:16px;margin-bottom:12px"></div>
 <p class="row"><button id="all">Tüm rota</button><button id="follow" aria-pressed="false">Beni takip et</button></p>
@@ -168,14 +169,14 @@ async function plan(q,dest){
    if(!g.length)return say('Yer bulunamadı. İl adını da ekleyin.');
    dest={lon:g[0].lon,lat:g[0].lat,name:g[0].display_name.split(',')[0]};
    try{localStorage.setItem('varis',q)}catch(e){}}
-  const o=await get(`https://router.project-osrm.org/route/v1/driving/${pos};${dest.lon},${dest.lat}?overview=full&geometries=geojson&steps=true&annotations=nodes`);
+  const o=await get(`https://router.project-osrm.org/route/v1/driving/${pos};${dest.lon},${dest.lat}?overview=full&geometries=geojson&steps=true&annotations=nodes,distance`);
   const line=o.routes[0].geometry.coordinates;
   // yol boyunca her 200 m'de bir nokta
   const pts=[line[0]];let left=200;
   for(let i=1;i<line.length;i++){let a=line[i-1];const b=line[i];let d=dist(a,b);
    while(d>=left){const t=left/d;a=[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];pts.push(a);d-=left;left=200}
    left-=d}
-  route={pts,tun:tunnels(o.routes[0],line,pts.length),ele:[],warned:-99,dest,time:o.routes[0].duration};idx=0;wxAt=0;wxKey='';$('wx').textContent='';
+  route={ids:o.routes[0].legs[0].annotation.nodes,segd:o.routes[0].legs[0].annotation.distance,pts,tun:tunnels(o.routes[0],line,pts.length),ele:[],warned:-99,dest,time:o.routes[0].duration};idx=0;wxAt=0;wxKey='';$('wx').textContent='';
   if(map){if(path)path.remove();path=L.polyline(line.map(c=>[c[1],c[0]]),{color:'#1f5fbf',weight:5}).addTo(map);if(!follow)map.fitBounds(path.getBounds(),{padding:[20,20]})}
   eta();await load().catch(()=>{});
   bridges(route,o.routes[0],line);
@@ -264,16 +265,21 @@ async function along(rt){$('along').textContent='Alınıyor…';
   $('along').innerHTML=d.map((w,k)=>{const when=Date.now()/1000+rt.time*(ids[k]-idx)/(rt.pts.length-1),h=w.hourly;let j=h.time.findIndex(t=>t>when-1800);if(j<0)j=h.time.length-1;
    const c=h.temperature_2m[j];return `<p>${Math.round((ids[k]-idx)*.2)} km, ${new Date(when*1000).toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'})}: <b>${Math.round(c)}°C</b>${h.precipitation[j]>0?', yağışlı':''}${c<=3?' ⚠️ buzlanma riski':''}</p>`}).join('')}
  catch(e){$('along').textContent='Hava bilgisi alınamadı, 1 dakika sonra tekrar denenecek.';setTimeout(()=>{if(route===rt)along(rt)},65000)}}
+// haritada yazıyorsa soket ve güç bilgisi
+function power(t){if(t.amenity!=='charging_station')return '';
+ const kw=Math.max(0,...Object.entries(t).filter(([k])=>k.endsWith('output')).map(([k,v])=>parseFloat(v)||0));
+ const dc=t['socket:type2_combo']||t['socket:chademo'];
+ return (dc?' · hızlı (DC)':'')+(kw>0&&kw<1000?` · ${kw} kW`:'')}
 $('stops').onclick=async()=>{if(!route)return say('Önce yolu çizin.');$('stoplist').textContent='Aranıyor…';
  const rt=route,c=coords(idx,idx+1000,5),f=`(around:300,${c});`;
- try{const d=await overpass(`[out:json][timeout:90];(nwr[amenity~"^(fuel|charging_station)$"]${f}nwr[highway~"^(services|rest_area)$"]${f});out center 150;`);
-  const kind={fuel:'⛽ Benzinlik',charging_station:'🔌 Şarj',services:'🅿️ Dinlenme tesisi',rest_area:'🅿️ Mola yeri'};
-  const list=d.elements.map(n=>{const t=n.tags,pt=n.center||n;return {i:nearest(pt.lon,pt.lat),at:[pt.lat,pt.lon],txt:kind[t.amenity||t.highway]+' '+(t.name||t.brand||'')}}).filter(x=>x.i>=idx).sort((a,b)=>a.i-b.i);
+ try{const d=await overpass(`[out:json][timeout:90];(nwr[amenity=charging_station][motorcar!=no]${f}nwr[highway~"^(services|rest_area)$"]${f});out center 150;`);
+  const kind={charging_station:'🔌 Şarj',services:'🅿️ Dinlenme tesisi',rest_area:'🅿️ Mola yeri'};
+  const list=d.elements.map(n=>{const t=n.tags,pt=n.center||n;return {i:nearest(pt.lon,pt.lat),at:[pt.lat,pt.lon],txt:kind[t.amenity||t.highway]+' '+(t.name||t.operator||t.brand||'')+power(t)}}).filter(x=>x.i>=idx).sort((a,b)=>a.i-b.i);
   if(route!==rt)return;
-  $('stoplist').innerHTML=list.map(x=>`<p><b>${Math.round((x.i-idx)*.2)} km</b> ${esc(x.txt)}</p>`).join('')||'Haritada kayıtlı mola yeri bulunamadı.';
+  $('stoplist').innerHTML=list.map(x=>`<p><b>${Math.round((x.i-idx)*.2)} km</b> ${esc(x.txt)}</p>`).join('')||'Haritada kayıtlı şarj noktası bulunamadı.';
   $('stoplist').style.cssText='max-height:240px;overflow:auto';
   if(map)list.forEach(x=>L.circleMarker(x.at,{radius:4,color:'#12805c'}).addTo(map).bindPopup(esc(x.txt)))}
- catch(e){$('stoplist').textContent=`Mola yerleri alınamadı (${e}). Biraz sonra tekrar deneyin.`}};
+ catch(e){$('stoplist').textContent=`Şarj noktaları alınamadı (${e}). Biraz sonra tekrar deneyin.`}};
 function hud(){if($('hud').hidden!==false)return;
  $('hud').innerHTML=`Hız (km/sa)<b>${esc($('spd').textContent)}</b>Rakım (m)<b>${esc($('alt').textContent)}</b><p>${route?$('climb').innerHTML:''}</p><small>Kapatmak için dokunun</small>`}
 $('drive').onclick=()=>{$('hud').hidden=false;hud()};
@@ -284,5 +290,49 @@ draw=function(){if(route!==seen){seen=route;view=null;places=[];$('stoplist').te
   if(route){const rt=route;along(rt);setTimeout(()=>getPlaces(rt),8000)}}
  base();if(route&&view){$('climb').innerHTML=nextClimb();labels()}hud()};
 setInterval(hud,1000);
+
+// batarya tahmini
+const F=['cap','use','soc','kg','set'];
+try{const v=JSON.parse(localStorage.getItem('arac'))||{};F.forEach(k=>{if(v[k])$(k).value=v[k]});$('ac').checked=!!v.ac}catch(e){}
+// haritadaki sınır; yazmıyorsa yol türüne göre otomobil sınırı
+function legal(t){const m=parseInt(t.maxspeed);if(m)return m;
+ return {motorway:130,motorway_link:60,trunk:110,trunk_link:50,primary:90,secondary:90,tertiary:90,residential:50,living_street:20,service:30}[t.highway]||70}
+async function limits(rt){if(rt.lim)return rt.lim;const m=new Map();
+ for(let i=0;i<rt.ids.length;i+=5000){const d=await overpass(`[out:json][timeout:90];node(id:${rt.ids.slice(i,i+5001)})->.n;way(bn.n)[highway];out body;`);
+  for(const w of d.elements){const v=legal(w.tags);for(let j=1;j<w.nodes.length;j++){m.set(w.nodes[j-1]+'_'+w.nodes[j],v);m.set(w.nodes[j]+'_'+w.nodes[j-1],v)}}}
+ return rt.lim=rt.segd.map((d,i)=>[d,m.get(rt.ids[i]+'_'+rt.ids[i+1])||70])}
+$('calc').onclick=async()=>{const out=t=>$('bat').innerHTML=t,rt=route;
+ if(!rt)return out('Önce yolu çizin.');
+ const [cap,use,soc,kg,set]=F.map(k=>+$(k).value),ac=$('ac').checked;
+ if(!(cap>0&&use>0&&soc>0&&soc<=100&&kg>0))return out('Kapasite, tüketim, şarj yüzdesi ve ağırlığı yazın.');
+ try{localStorage.setItem('arac',JSON.stringify({cap,use,soc,kg,set,ac}))}catch(e){}
+ out('Hesaplanıyor…');let note='';
+ let lim;try{lim=await limits(rt)}catch(e){const v=rt.pts.length*.2/(rt.time/3600);lim=[[rt.pts.length*200,v]];note='<p>⚠️ Hız sınırları alınamadı, ortalama rota hızı kullanıldı.</p>'}
+ try{
+  // yol boyunca yaklaşık 200 noktanın yüksekliği
+  const n=rt.pts.length-1,step=Math.max(5,Math.ceil((n-idx)/200)),I=[];for(let i=idx;i<n;i+=step)I.push(i);I.push(n);
+  const inside=i=>rt.tun.find(t=>i>t[0]&&i<t[1]),need=[...new Set(I.flatMap(i=>inside(i)||[i]))],h={};
+  const miss=need.filter(i=>(h[i]=rt.ele[i]??cache[key(rt.pts[i])])==null);
+  for(let k=0;k<miss.length;k+=100){const part=miss.slice(k,k+100),d=await get('https://api.open-meteo.com/v1/elevation?latitude='+part.map(i=>rt.pts[i][1].toFixed(4))+'&longitude='+part.map(i=>rt.pts[i][0].toFixed(4)));
+   part.forEach((i,j)=>h[i]=cache[key(rt.pts[i])]=d.elevation[j])}
+  const ele=i=>{const t=inside(i);return t?h[t[0]]+(h[t[1]]-h[t[0]])*(i-t[0])/(t[1]-t[0]):h[i]};
+  // bir noktaya yasal hızla kaç saatte varılır ve o aralıktaki hız
+  const at=m=>{let d=0,t=0;for(const [l,v] of lim){const x=Math.min(l,m-d);t+=x/1000/v;d+=x;if(d>=m)return [t,v]}return [t,lim[lim.length-1][1]]};
+  const W=[];for(let i=idx;i<n;i+=500)W.push(i);W.push(n);
+  const now=Date.now()/1000,start=at(idx*200)[0];
+  let w=await get(`https://api.open-meteo.com/v1/forecast?latitude=${W.map(i=>rt.pts[i][1].toFixed(3))}&longitude=${W.map(i=>rt.pts[i][0].toFixed(3))}&hourly=temperature_2m&forecast_days=3&timeformat=unixtime`);
+  const temps=[].concat(w).map((x,k)=>{const when=now+(at(W[k]*200)[0]-start)*3600;let j=x.hourly.time.findIndex(t=>t>when-1800);if(j<0)j=x.hourly.time.length-1;return x.hourly.temperature_2m[j]});
+  let kwh=cap*soc/100,low=null,rows='',next=idx+500;
+  for(let k=1;k<I.length;k++){const a=I[k-1],b=I[k],km=(b-a)*.2,T=temps[Math.min(temps.length-1,Math.round((a-idx)/500))];
+   const hours=at(b*200)[0]-at(a*200)[0],v=km/Math.max(hours,.001),dh=ele(b)-ele(a);
+   const road=use*km/100*(.45+.55*(v/90)**2)*(1+Math.max(0,15-T)*.006);
+   const hill=kg*9.81*dh/3.6e6*(dh>0?1/.9:.65);
+   const clim=ac?Math.min(5,.3+.12*Math.abs(set-T))*hours:0;
+   kwh=Math.min(cap,kwh-road-hill-clim);
+   const pct=kwh/cap*100;if(low==null&&pct<10)low=(b-idx)*.2;
+   if(b>=next||b===n){next+=500;const when=new Date((now+(at(b*200)[0]-start)*3600)*1000).toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'});
+    rows+=`<p>${Math.round((b-idx)*.2)} km, ${when}, ${Math.round(temps[Math.min(temps.length-1,Math.ceil((b-idx)/500))])}°C: <b>${pct<0?'şarj yetmez':'%'+Math.round(pct)}</b></p>`}}
+  out(note+(low!=null?`<p><b style="color:var(--up)">⚠️ Yaklaşık ${Math.round(low)} km sonra şarj %10’un altına iner. Daha önce şarj edin.</b></p>`:'<p><b>Şarj etmeden varabilirsiniz (tahmin).</b></p>')+rows+'<p><small>Tahmindir: trafik, rüzgâr, yağış ve yoldaki şarj molaları hesaba katılmaz. Pay bırakın.</small></p>')
+ }catch(e){out(e===429?'Ücretsiz servisin sınırı dolmuş. Yaklaşık 1 saat sonra tekrar deneyin.':'Hesaplanamadı. İnterneti kontrol edip tekrar deneyin.')}};
 </script>
 </body></html>
