@@ -127,7 +127,7 @@ function tunnels(r,line,n){const x=r.legs.flatMap(l=>l.steps).flatMap(t=>t.inter
 async function bridges(rt,r,line){
  try{const ids=r.legs.flatMap(l=>l.annotation.nodes),on=new Set(ids),ways=new Map();
   for(let i=0;i<ids.length;i+=5000){
-   const q=`[out:json][timeout:60];node(id:${ids.slice(i,i+5000)});way(bn)[highway][bridge][bridge!=no];out body geom;`;
+   const q=`[out:json][timeout:60];node(id:${ids.slice(i,i+5000)})->.n;(way(bn.n)[highway][bridge][bridge!=no];way(bn.n)[highway][tunnel][tunnel!=no];);out body geom;`;
    const res=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',body:new URLSearchParams({data:q})});
    if(!res.ok)throw 0;for(const w of (await res.json()).elements)ways.set(w.id,w)}
   const cum=[0];for(let i=1;i<line.length;i++)cum[i]=cum[i-1]+dist(line[i-1],line[i]);
@@ -135,12 +135,12 @@ async function bridges(rt,r,line){
   const found=[];for(const w of ways.values()){
    const d=w.geometry.filter((g,i)=>on.has(w.nodes[i])).map(g=>at([g.lon,g.lat]));
    if(d.length>1)found.push([Math.floor(Math.min(...d)/200),Math.min(rt.pts.length-1,Math.ceil(Math.max(...d)/200))])}
-  if(route!==rt||!found.length)return;
+  if(route!==rt)return;
   const all=[];for(const [a,b] of [...rt.tun,...found].sort((x,y)=>x[0]-y[0])){const v=all[all.length-1];
    if(v&&a<=v[1])v[1]=Math.max(v[1],b);else all.push([a,b])}
   while(busy)await new Promise(f=>setTimeout(f,200));
-  rt.tun=all;rt.ele=[];await load();draw();say('Köprü ve viyadükler de hesaba katıldı.')}
- catch(e){if(route===rt)say('Viyadük bilgisi alınamadı, grafikte çukurlar görünebilir.')}
+  rt.tun=all;rt.ele=[];await load();draw();rt.fix=`Tünel/viyadük düzeltmesi: ${all.length} bölüm`;draw();say('Tünel ve viyadükler hesaba katıldı.')}
+ catch(e){if(route===rt){rt.fix=`⚠️ Harita sorgusu başarısız. Yalnızca ${rt.tun.length} tünel düzeltildi, grafik yanıltıcı olabilir.`;draw();say('Tünel ve viyadük sorgusu başarısız. “Yolu çiz”e tekrar basın.')}}
 }
 async function plan(q,dest){
  say('Yol hesaplanıyor…');
@@ -203,7 +203,7 @@ function draw(){
  $('xs').innerHTML=[0,1,2,3,4].map(q=>`<span>${Math.round(len*.2*q/4)}${q===4?' km':''}</span>`).join('');
  mark(route.pts[I[top]],Math.round(e[top]));weather(I[top]);let up=0,down=0;
  for(let j=1;j<e.length;j++){const d=e[j]-e[j-1];d>0?up+=d:down-=d}
- $('info').innerHTML=`<p><small>Gösterilen ${Math.round(len*.2)} km</small></p><p>En yüksek nokta <b>${Math.round(e[top])} m</b>, ${((I[top]-idx)*.2).toFixed(1)} km sonra</p><p><b style="color:var(--up)">↑ ${Math.round(up)} m çıkış</b> &nbsp; <b style="color:var(--down)">↓ ${Math.round(down)} m iniş</b></p>`;
+ $('info').innerHTML=`<p><small>Gösterilen ${Math.round(len*.2)} km. ${route.fix||'Tünel ve viyadükler kontrol ediliyor…'}</small></p><p>En yüksek nokta <b>${Math.round(e[top])} m</b>, ${((I[top]-idx)*.2).toFixed(1)} km sonra</p><p><b style="color:var(--up)">↑ ${Math.round(up)} m çıkış</b> &nbsp; <b style="color:var(--down)">↓ ${Math.round(down)} m iniş</b></p>`;
 }
 </script>
 </body></html>
