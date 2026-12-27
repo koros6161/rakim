@@ -124,7 +124,24 @@ async function weather(i){const key=i+'';if(Date.now()-wxAt<60000||(key===wxKey&
   $('wx').innerHTML=`<p>Tepede şu an <b>${Math.round(c.temperature_2m)}°C</b>, ${sky}, rüzgâr ${Math.round(c.wind_speed_10m)} km/sa</p>`+(c.temperature_2m<=3?'<p><b style="color:var(--up)">⚠️ Buzlanma olabilir, dikkatli sürün.</b></p>':'')}
  catch(e){$('wx').textContent='Tepe hava durumu alınamadı.';wxKey=''}}
 
-const get=async u=>{const r=await fetch(u);if(!r.ok)throw r.status;return r.json()};
+// yükseklik: AWS açık arazi karoları (anahtar ve nokta sınırı yok)
+const tiles=new Map();
+function tile(x,y){const k=x+'/'+y;
+ if(!tiles.has(k)){tiles.set(k,new Promise((ok,no)=>{const im=new Image();im.crossOrigin='anonymous';
+   im.onload=()=>{const c=document.createElement('canvas');c.width=c.height=256;const g=c.getContext('2d',{willReadFrequently:true});g.drawImage(im,0,0);
+    const px=g.getImageData(0,0,256,256).data;c.width=0;ok(px)};
+   im.onerror=()=>{tiles.delete(k);no('karo')};
+   im.src=`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/11/${k}.png`}));
+  if(tiles.size>60)tiles.delete(tiles.keys().next().value)}
+ return tiles.get(k)}
+async function height(lat,lon){const n=2048,r=lat*Math.PI/180,x=(lon+180)/360*n,y=(1-Math.asinh(Math.tan(r))/Math.PI)/2*n;
+ const px=await tile(Math.floor(x),Math.floor(y)),i=(Math.floor(y%1*256)*256+Math.floor(x%1*256))*4;
+ return px[i]*256+px[i+1]+px[i+2]/256-32768}
+const get=async u=>{
+ if(u.includes('/v1/elevation')){const q=new URL(u).searchParams,la=q.get('latitude').split(','),lo=q.get('longitude').split(','),elevation=[];
+  for(let i=0;i<la.length;i++)elevation.push(Math.max(0,Math.round(await height(+la[i],+lo[i]))));
+  return {elevation}}
+ const r=await fetch(u);if(!r.ok)throw r.status;return r.json()};
 // haritada tünel işaretli bölümler: [giriş, çıkış] nokta numaraları
 function tunnels(r,line,n){const x=r.legs.flatMap(l=>l.steps).flatMap(t=>t.intersections),cum=[0],out=[];
  for(let i=1;i<line.length;i++)cum[i]=cum[i-1]+dist(line[i-1],line[i]);
