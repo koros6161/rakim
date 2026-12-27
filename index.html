@@ -124,12 +124,18 @@ function tunnels(r,line,n){const x=r.legs.flatMap(l=>l.steps).flatMap(t=>t.inter
   if(prev&&a<=prev[1])prev[1]=Math.max(prev[1],b);else out.push([a,b])});
  return out}
 // köprü ve viyadükleri OpenStreetMap'ten al, tüneller gibi düz çiz
+// ana sunucu yoğunsa yedeğini dene
+async function overpass(q){let err='bağlantı yok';
+ for(const u of ['https://overpass-api.de/api/interpreter','https://overpass.private.coffee/api/interpreter']){
+  try{const r=await fetch(u,{method:'POST',body:new URLSearchParams({data:q})});
+   if(!r.ok){err='hata '+r.status;continue}
+   const d=await r.json();if(!d.remark)return d;err='zaman aşımı'}catch(e){}}
+ throw err}
 async function bridges(rt,r,line){
  try{const ids=r.legs.flatMap(l=>l.annotation.nodes),on=new Set(ids),ways=new Map();
   for(let i=0;i<ids.length;i+=5000){
    const q=`[out:json][timeout:60];node(id:${ids.slice(i,i+5000)})->.n;(way(bn.n)[highway][bridge][bridge!=no];way(bn.n)[highway][tunnel][tunnel!=no];);out body geom;`;
-   const res=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',body:new URLSearchParams({data:q})});
-   if(!res.ok)throw 0;for(const w of (await res.json()).elements)ways.set(w.id,w)}
+   for(const w of (await overpass(q)).elements)ways.set(w.id,w)}
   const cum=[0];for(let i=1;i<line.length;i++)cum[i]=cum[i-1]+dist(line[i-1],line[i]);
   const at=p=>{let b=0,bd=1e12;line.forEach((c,i)=>{const d=dist(c,p);if(d<bd){bd=d;b=i}});return cum[b]};
   const found=[];for(const w of ways.values()){
@@ -140,7 +146,7 @@ async function bridges(rt,r,line){
    if(v&&a<=v[1])v[1]=Math.max(v[1],b);else all.push([a,b])}
   while(busy)await new Promise(f=>setTimeout(f,200));
   rt.tun=all;rt.ele=[];await load();draw();rt.fix=`Tünel/viyadük düzeltmesi: ${all.length} bölüm`;draw();say('Tünel ve viyadükler hesaba katıldı.')}
- catch(e){if(route===rt){rt.fix=`⚠️ Harita sorgusu başarısız. Yalnızca ${rt.tun.length} tünel düzeltildi, grafik yanıltıcı olabilir.`;draw();say('Tünel ve viyadük sorgusu başarısız. “Yolu çiz”e tekrar basın.')}}
+ catch(e){if(route===rt){rt.fix=`⚠️ Harita sorgusu başarısız (${e}). Yalnızca ${rt.tun.length} tünel düzeltildi, grafik yanıltıcı olabilir.`;draw();say('Tünel ve viyadük sorgusu başarısız. “Yolu çiz”e tekrar basın.')}}
 }
 async function plan(q,dest){
  say('Yol hesaplanıyor…');
