@@ -104,7 +104,7 @@ function choose(){const k=Math.round(+$('km').value);
  if(!(k>=1&&k<=2000))return say('1 ile 2000 arasında bir km yazın.');
  N=k*5;$('km').blur();
  if(!route)return say('Mesafe seçildi. Şimdi varış yerini yazıp “Yolu çiz”e basın.');
- load().then(draw).catch(()=>say('Yükseklik alınamadı, tekrar deneyin.'))}
+ draw();load().then(()=>{draw();say('Grafik güncellendi.')}).catch(e=>{if(e!==429)say('Yükseklik alınamadı, tekrar deneyin.')})}
 $('ok').onclick=choose;
 $('km').onkeydown=e=>{if(e.key==='Enter')choose()};
 
@@ -123,7 +123,7 @@ async function weather(i){const key=i+'';if(Date.now()-wxAt<60000||(key===wxKey&
   $('wx').innerHTML=`<p>Tepede şu an <b>${Math.round(c.temperature_2m)}°C</b>, ${sky}, rüzgâr ${Math.round(c.wind_speed_10m)} km/sa</p>`+(c.temperature_2m<=3?'<p><b style="color:var(--up)">⚠️ Buzlanma olabilir, dikkatli sürün.</b></p>':'')}
  catch(e){$('wx').textContent='Tepe hava durumu alınamadı.';wxKey=''}}
 
-const get=async u=>{const r=await fetch(u);if(!r.ok)throw 0;return r.json()};
+const get=async u=>{const r=await fetch(u);if(!r.ok)throw r.status;return r.json()};
 // haritada tünel işaretli bölümler: [giriş, çıkış] nokta numaraları
 function tunnels(r,line,n){const x=r.legs.flatMap(l=>l.steps).flatMap(t=>t.intersections),cum=[0],out=[];
  for(let i=1;i<line.length;i++)cum[i]=cum[i-1]+dist(line[i-1],line[i]);
@@ -157,7 +157,7 @@ async function bridges(rt,r,line){
   if(route!==rt)return;
   const all=[];for(const [a,b] of [...rt.tun,...found].sort((x,y)=>x[0]-y[0])){const v=all[all.length-1];
    if(v&&a<=v[1])v[1]=Math.max(v[1],b);else all.push([a,b])}
-  while(busy)await new Promise(f=>setTimeout(f,200));
+  if(pending)await pending.catch(()=>{});
   rt.tun=all;rt.ele=[];await load();draw();rt.fix=`Düzeltilen ${all.length} bölüm (haritada ${nt} tünel, ${ways.size-nt} köprü parçası)`;draw();say('Tünel ve viyadükler hesaba katıldı.')}
  catch(e){if(route===rt){rt.fix=`⚠️ Harita sorgusu başarısız (${e}). Yalnızca ${rt.tun.length} tünel düzeltildi, grafik yanıltıcı olabilir.`;draw();say('Tünel ve viyadük sorgusu başarısız. “Yolu çiz”e tekrar basın.')}}
 }
@@ -177,9 +177,9 @@ async function plan(q,dest){
    left-=d}
   route={pts,tun:tunnels(o.routes[0],line,pts.length),ele:[],warned:-99,dest,time:o.routes[0].duration};idx=0;wxAt=0;wxKey='';$('wx').textContent='';
   if(map){if(path)path.remove();path=L.polyline(line.map(c=>[c[1],c[0]]),{color:'#1f5fbf',weight:5}).addTo(map);if(!follow)map.fitBounds(path.getBounds(),{padding:[20,20]})}
-  eta();await load();
+  eta();await load().catch(()=>{});
   bridges(route,o.routes[0],line);
-  say('Rota hazır: '+dest.name+(route.tun.length?`. ${route.tun.length} tünel hesaba katıldı.`:'. Haritada tünel görünmüyor.'));draw();
+  if(route.ele.length)say('Rota hazır: '+dest.name+(route.tun.length?`. ${route.tun.length} tünel hesaba katıldı.`:'. Haritada tünel görünmüyor.'));draw();
  }catch(e){say('Rota alınamadı. İnterneti kontrol edip tekrar deneyin.')}
 }
 $('go').onclick=()=>{
@@ -188,21 +188,28 @@ $('go').onclick=()=>{
  plan(q)};
 let busy=false;
 // uzun mesafede daha seyrek örnek alınır
-function wanted(){const k=Math.max(1,Math.ceil(N/250)),end=Math.min(idx+N,route.pts.length-1),a=[idx];
+function wanted(){const k=Math.max(1,Math.ceil(N/150)),end=Math.min(idx+N,route.pts.length-1),a=[idx];
  for(let i=(Math.floor(idx/k)+1)*k;i<end;i+=k)a.push(i);
  if(end>idx)a.push(end);return a}
 // ilk 2 km sık, sonraki 60 km her 1 km'de bir
-const near=()=>[...Array.from({length:11},(_,i)=>idx+i),...Array.from({length:300},(_,i)=>(Math.ceil(idx/5)+i)*5)].filter(i=>i<route.pts.length);
-async function load(){
- if(busy)return;busy=true;const r=route;
- try{const want=[...new Set([...near(),...wanted()])].filter(i=>r.ele[i]==null),inside=i=>r.tun.find(t=>i>t[0]&&i<t[1]);
-  const need=[...new Set(want.flatMap(i=>inside(i)||[i]))].filter(i=>r.ele[i]==null);
-  for(let n=0;n<need.length;n+=100){const part=need.slice(n,n+100),s=part.map(i=>r.pts[i]);
-   const d=await get('https://api.open-meteo.com/v1/elevation?latitude='+s.map(p=>p[1].toFixed(5))+'&longitude='+s.map(p=>p[0].toFixed(5)));
-   part.forEach((i,j)=>r.ele[i]=d.elevation[j])}
+const near=()=>[...Array.from({length:11},(_,i)=>idx+i),...Array.from({length:60},(_,i)=>(Math.ceil(idx/5)+i)*5)].filter(i=>i<route.pts.length);
+let until=0,pending=null,cache={};
+try{cache=JSON.parse(localStorage.getItem('yuk'))||{}}catch(e){}
+const key=p=>p[1].toFixed(4)+','+p[0].toFixed(4);
+function load(){return pending||(pending=fill().finally(()=>pending=null))}
+async function fill(){
+ const r=route,want=[...new Set([...near(),...wanted()])].filter(i=>r.ele[i]==null),inside=i=>r.tun.find(t=>i>t[0]&&i<t[1]);
+ let need=[...new Set(want.flatMap(i=>inside(i)||[i]))].filter(i=>r.ele[i]==null);
+ need.forEach(i=>{const v=cache[key(r.pts[i])];if(v!=null)r.ele[i]=v});need=need.filter(i=>r.ele[i]==null);
+ if(need.length&&Date.now()<until)throw 429;
+ for(let n=0;n<need.length;n+=100){const part=need.slice(n,n+100),s=part.map(i=>r.pts[i]);
+  let d;try{d=await get('https://api.open-meteo.com/v1/elevation?latitude='+s.map(p=>p[1].toFixed(4))+'&longitude='+s.map(p=>p[0].toFixed(4)))}
+  catch(e){if(e===429){until=Date.now()+65000;say('Ücretsiz yükseklik servisinin sınırı doldu. 1 dakika sonra tekrar denenecek.');
+    setTimeout(()=>load().then(draw).catch(()=>{}),66000)}throw e}
+  part.forEach((i,j)=>{r.ele[i]=cache[key(r.pts[i])]=d.elevation[j]})}
+ try{if(Object.keys(cache).length>20000)cache={};localStorage.setItem('yuk',JSON.stringify(cache))}catch(e){}
   // tünel içi: girişten çıkışa düz eğim
-  for(const i of want){const t=inside(i);if(t)r.ele[i]=r.ele[t[0]]+(r.ele[t[1]]-r.ele[t[0]])*(i-t[0])/(t[1]-t[0])}}
- finally{busy=false}
+  for(const i of want){const t=inside(i);if(t)r.ele[i]=r.ele[t[0]]+(r.ele[t[1]]-r.ele[t[0]])*(i-t[0])/(t[1]-t[0])}
 }
 function draw(){
  if(!route||!route.ele.length||!pos)return;
@@ -256,7 +263,7 @@ async function along(rt){$('along').textContent='Alınıyor…';
   d=[].concat(d);if(route!==rt)return;
   $('along').innerHTML=d.map((w,k)=>{const when=Date.now()/1000+rt.time*(ids[k]-idx)/(rt.pts.length-1),h=w.hourly;let j=h.time.findIndex(t=>t>when-1800);if(j<0)j=h.time.length-1;
    const c=h.temperature_2m[j];return `<p>${Math.round((ids[k]-idx)*.2)} km, ${new Date(when*1000).toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'})}: <b>${Math.round(c)}°C</b>${h.precipitation[j]>0?', yağışlı':''}${c<=3?' ⚠️ buzlanma riski':''}</p>`}).join('')}
- catch(e){$('along').textContent='Hava bilgisi alınamadı.'}}
+ catch(e){$('along').textContent='Hava bilgisi alınamadı, 1 dakika sonra tekrar denenecek.';setTimeout(()=>{if(route===rt)along(rt)},65000)}}
 $('stops').onclick=async()=>{if(!route)return say('Önce yolu çizin.');$('stoplist').textContent='Aranıyor…';
  const rt=route,c=coords(idx,idx+1000,5),f=`(around:300,${c});`;
  try{const d=await overpass(`[out:json][timeout:90];(nwr[amenity~"^(fuel|charging_station)$"]${f}nwr[highway~"^(services|rest_area)$"]${f});out center 150;`);
