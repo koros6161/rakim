@@ -41,6 +41,10 @@ input{min-width:0;width:100%}
 #chart{width:100%;height:154px;display:block;touch-action:pan-y}
 #xs{display:flex;justify-content:space-between;margin-left:52px;font-size:11px;color:var(--mut)}
 #info p{margin:8px 0}
+#here{position:absolute;top:0;bottom:0;width:0;border-left:2px dashed var(--up);pointer-events:none}
+#here i{position:absolute;left:-8px;width:14px;height:14px;margin-top:-7px;border-radius:50%;background:var(--up);border:2px solid #fff;box-shadow:0 1px 5px #0006}
+#here[hidden],#heretext:empty{display:none}
+#heretext{margin-top:6px;font-weight:650;color:var(--up)}
 #map{height:260px;border-radius:16px;margin-bottom:12px;z-index:0}
 #hud{position:fixed;inset:0;z-index:2000;background:#000;color:#fff;text-align:center;padding:9vh 16px;font-size:22px}
 #hud[hidden]{display:none}
@@ -92,8 +96,9 @@ input{min-width:0;width:100%}
     <button id="ok" aria-label="Grafiği güncelle">Göster</button>
   </div>
   <div class="muted" style="font-size:12px;margin-bottom:7px">Gösterilecek mesafe (km). Örn. 786 yazarsanız 786 km'lik profil gösterilir.</div>
-  <div id="chartwrap"><div id="ys"></div><div id="plot"><svg id="chart" viewBox="0 0 600 154" preserveAspectRatio="none" aria-hidden="true"></svg></div></div>
+  <div id="chartwrap"><div id="ys"></div><div id="plot"><svg id="chart" viewBox="0 0 600 154" preserveAspectRatio="none" aria-hidden="true"></svg><div id="here" hidden><i></i></div></div></div>
   <div id="xs"></div>
+  <div id="heretext"></div>
   <div id="info"><small>Rota çizildiğinde rakım grafiği burada görünecek.</small></div>
 </div>
 <div class="card"><small class="section-title">Varışa kalan</small><div id="eta">Rota yok</div><div id="wx"></div></div>
@@ -459,6 +464,8 @@ async function planRoute() {
     lastClimbAlert = '';
     lastNearestIndex = 0;
     $('offroute').textContent = '';
+    $('here').hidden = true;
+    $('heretext').textContent = '';
     $('climbAlert').hidden = true;
     $('km').value = Math.min(2000, Math.max(1, Math.round(+$('km').value) || 50));
 
@@ -528,7 +535,7 @@ async function refreshChart() {
     const indices = getWindowIndices();
     await loadElevations(rt, indices);
     if (route !== rt || token !== requestToken) return;
-    chartData = { indices: indices.filter(i => Number.isFinite(rt.elev[i])), km: Math.round(km) };
+    chartData = { indices: indices.filter(i => Number.isFinite(rt.elev[i])), km: Math.round(km), token };
     renderChart();
   } catch (e) {
     $('info').textContent = 'Rakım verisi alınamadı. Biraz sonra tekrar deneyin. (' + e.message + ')';
@@ -539,6 +546,50 @@ $('ok').onclick = refreshChart;
 $('km').addEventListener('keydown', e => { if (e.key === 'Enter') refreshChart(); });
 $('km').addEventListener('change', refreshChart);
 
+// Konumu rota parçasının üzerine izdüşürür: rota başından itibaren metre
+function metersAlong(i) {
+  const p = [position.lon, position.lat];
+  const k = Math.cos(position.lat * Math.PI / 180);
+  let best = { d: Infinity, m: route.cum[i] };
+  for (let j = Math.max(0, i - 1); j <= Math.min(route.pts.length - 2, i); j++) {
+    const a = route.pts[j], b = route.pts[j + 1];
+    const dx = (b[0] - a[0]) * k, dy = b[1] - a[1];
+    const f = Math.max(0, Math.min(1, ((p[0] - a[0]) * k * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+    const d = haversine(p, [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
+    if (d < best.d) best = { d, m: route.cum[j] + (route.cum[j + 1] - route.cum[j]) * f };
+  }
+  return best;
+}
+
+let chartBusy = false;
+function updateHere() {
+  const el = $('here'), text = $('heretext');
+  const I = chartData && chartData.indices;
+  el.hidden = true;
+  text.textContent = '';
+  if (!route || !position || !I || I.length < 2 || chartData.token !== route.token) return;
+  const here = metersAlong(lastNearestIndex);
+  if (here.d > 500) return;
+  const from = route.cum[I[0]], to = route.cum[I[I.length - 1]];
+  // Penceresinin %60'ı geçildiyse (veya geri gidildiyse) grafiği ileri kaydır
+  const passed = here.m > from + (to - from) * .6 && I[I.length - 1] < route.pts.length - 1;
+  if ((passed || here.m < from - 300) && !chartBusy) {
+    chartBusy = true;
+    refreshChart().finally(() => { setTimeout(() => { chartBusy = false; }, 5000); });
+  }
+  if (here.m < from - 300 || here.m > to) return;
+  const m = Math.max(from, here.m);
+  let j = 1;
+  while (j < I.length - 1 && route.cum[I[j]] < m) j++;
+  const a = I[j - 1], b = I[j];
+  const f = Math.max(0, Math.min(1, (m - route.cum[a]) / Math.max(1, route.cum[b] - route.cum[a])));
+  const h = route.elev[a] + (route.elev[b] - route.elev[a]) * f;
+  el.hidden = false;
+  el.style.left = (m - from) / Math.max(1, to - from) * 100 + '%';
+  el.firstElementChild.style.top = (145 - (h - chartData.lo) / chartData.span * 125) + 'px';
+  text.textContent = '● Buradasınız: grafiğin ' + ((m - from) / 1000).toFixed(1) + '. km’si, yol rakımı yaklaşık ' + Math.round(h) + ' m';
+}
+
 function renderChart() {
   if (!route || !chartData) return;
   const I = chartData.indices;
@@ -548,10 +599,13 @@ function renderChart() {
     $('ys').innerHTML = '';
     $('xs').innerHTML = '';
     $('chart').innerHTML = '';
+    updateHere();
     return;
   }
   const lo = Math.min(...e), hi = Math.max(...e);
   const span = Math.max(20, hi - lo);
+  chartData.lo = lo;
+  chartData.span = span;
   const lenM = route.cum[I[I.length - 1]] - route.cum[I[0]];
   const lenKm = lenM / 1000;
   const x = j => (route.cum[I[j]] - route.cum[I[0]]) / Math.max(1, lenM) * 600;
@@ -586,6 +640,7 @@ function renderChart() {
         .bindTooltip('Grafikteki tepe: ' + Math.round(hi) + ' m');
     }
   }
+  updateHere();
 }
 
 function updateProgress() {
@@ -605,6 +660,7 @@ function updateProgress() {
   } else if (el.textContent) {
     el.textContent = '';
   }
+  updateHere();
 }
 
 function findNextClimb() {
